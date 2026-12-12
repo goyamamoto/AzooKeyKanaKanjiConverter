@@ -420,7 +420,9 @@ final class ZenzContext {
         #if Zenzai || ZenzaiCPU
         ctx_params.n_ubatch = 64
         #endif
-        #if ZenzaiCPU
+        // Outside of Apple's systems the model may run on the CPU with the Zenzai trait too: llama.cpp's backends are
+        // chosen when it runs
+        #if ZenzaiCPU || (Zenzai && !canImport(Darwin))
         if attentionPrecision == .single {
             ctx_params.type_k = GGML_TYPE_F32
             ctx_params.type_v = GGML_TYPE_F32
