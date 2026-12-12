@@ -868,16 +868,29 @@ final class ConverterTests: XCTestCase {
 
     #if os(macOS) || os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
     func testMozcEvaluationData() async throws {
-        // ダウンロードするURL
-        let urlString = "https://raw.githubusercontent.com/google/mozc/master/src/data/dictionary_oss/evaluation.tsv"
+        // The file is read at a set Mozc commit, not at master: a test must not change
+        // with someone else's repository. To move the pin, change `mozcCommit`, run this
+        // test and read its "Result:" line (and any failure listing unknown commands).
+        let mozcCommit = "40437a0731f6b358a5478b74f346e8c121c37342"
+        let urlString = "https://raw.githubusercontent.com/google/mozc/\(mozcCommit)/src/data/dictionary_oss/evaluation.tsv"
         let url = URL(string: urlString)!
-        // URLを元にURLオブジェクトを生成
-        let (data, _) = try await URLSession.shared.data(from: url)
-        let content = String(data: data, encoding: .utf8)!
+        let data: Data
+        do {
+            (data, _) = try await URLSession.shared.data(from: url)
+        } catch {
+            throw XCTSkip("Could not download Mozc's evaluation data: \(error)")
+        }
+        guard let content = String(data: data, encoding: .utf8) else {
+            throw XCTSkip("Mozc's evaluation data is not UTF-8")
+        }
 
         var mozcScore: Double = 0
         var azooKeyScore: Double = 0
         var cases = 0
+        // Rows asking for predictions or suggestions; this test converts with predictions disabled.
+        var passedOverCount = 0
+        // Rows whose command is not known or whose count does not parse, by command.
+        var unknownCommands: [String: Int] = [:]
         for line in content.split(separator: "\n") {
             if line.hasPrefix("#") {
                 continue
@@ -898,19 +911,28 @@ final class ConverterTests: XCTestCase {
                 command = .conversionNotMatch
             } else if commandString == "Suggestion Not Expected" {
                 command = .suggestionNotExpected
+            } else if commandString.hasPrefix("Prediction Expected") {
+                // Predictions are disabled below, so these rows are passed over like suggestions.
+                passedOverCount += 1
+                continue
             } else if commandString.hasPrefix("Conversion Expected") {
                 if commandString == "Conversion Expected" {
                     command = .conversionExpected(within: 1)
+                } else if let countString = commandString.split(separator: " ").last,
+                          let count = Int(countString), count > 0 {
+                    command = .conversionExpected(within: count)
                 } else {
-                    let countString = commandString.split(separator: " ").last!
-                    command = .conversionExpected(within: Int(countString)!)
+                    unknownCommands[String(commandString), default: 0] += 1
+                    continue
                 }
             } else {
-                fatalError("Unknown command \(commandString)")
+                unknownCommands[String(commandString), default: 0] += 1
+                continue
             }
 
             if command == .suggestionNotExpected {
                 // azooKeyでは扱えないため
+                passedOverCount += 1
                 continue
             }
 
@@ -940,7 +962,12 @@ final class ConverterTests: XCTestCase {
                 }
             }
         }
-        print("\(#function) Result: Mozc Score: \(mozcScore), azooKeyScore \(azooKeyScore), count \(cases)")
+        let unknownCount = unknownCommands.values.reduce(0, +)
+        print("\(#function) Result: Mozc Score: \(mozcScore), azooKeyScore \(azooKeyScore), count \(cases), passed over (predictions/suggestions) \(passedOverCount), unknown \(unknownCount)")
+        if !unknownCommands.isEmpty {
+            let listed = unknownCommands.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: ", ")
+            XCTFail("Rows with unknown commands were passed over: \(listed)")
+        }
         XCTAssertTrue(mozcScore > 0)
         XCTAssertTrue(azooKeyScore > 0)
         XCTExpectFailure("azooKey is not as accurate as Mozc currently in this mertics, due to some reason") {
