@@ -408,7 +408,12 @@ public final class DicdataStore {
             let result = state.learningMemoryManager.movingTowardPrefixSearchOnTemporaryMemory(charIDs: consume charIDs)
             updated = updated || !(result.dicdata.isEmpty)
             availableMaxIndex = max(availableMaxIndex, result.availableMaxIndex)
-            for (depth, dicdata) in result.dicdata {
+            // The trie gives each word under the offset of its last character; `dynamicDicdata` is keyed by the length
+            // of the reading, as the dynamic user dictionary below is and as the filter on it at the end expects. Under
+            // the offset, a word ending at the character just typed was dropped by that filter, so unsaved learning
+            // never reached a conversion made a character at a time
+            for (offset, dicdata) in result.dicdata {
+                let depth = offset + 1
                 for data in dicdata {
                     if info.penalty.isZero {
                         dynamicDicdata[depth, default: []].append(data)
