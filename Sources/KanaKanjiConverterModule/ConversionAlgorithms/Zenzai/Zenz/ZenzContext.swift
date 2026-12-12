@@ -385,6 +385,17 @@ final class ZenzContext {
     private let evalSeqId: llama_seq_id = 0
     private let inputPredictionSeqId: llama_seq_id = 1
 
+    /// The logits of the last evaluation: a row of the vocabulary for each position from `keptLogitsStart` of
+    /// `keptLogitsTokens`. The next evaluation takes the rows of the positions it shares with that one from here and
+    /// computes the rest (see `ZenzKeptLogits`). Before, every evaluation computed the whole candidate again, and a key
+    /// that needed two took twice as long
+    private var keptLogits: UnsafeMutablePointer<Float>?
+    private var keptLogitsRowCapacity = 0
+    private var keptLogitsStart = 0
+    private var keptLogitsTokens: [llama_token] = []
+    /// Off with `OGURA_ZENZAI_KEEP_LOGITS=0` in the environment, for the evaluation harnesses: every row is computed again
+    private static let keepsLogits = ProcessInfo.processInfo.environment["OGURA_ZENZAI_KEEP_LOGITS"] != "0"
+
     private init(sharedModel: SharedZenzModel, context: OpaquePointer) {
         self.sharedModel = sharedModel
         self.context = context
@@ -392,6 +403,7 @@ final class ZenzContext {
     }
 
     deinit {
+        self.keptLogits?.deallocate()
         llama_batch_free(self.batch)
         llama_free(context)
     }
@@ -501,6 +513,7 @@ final class ZenzContext {
         self.context = context
         self.prevInputBySeq = [:]
         self.prevPromptBySeq = [:]
+        self.keptLogitsTokens = []
     }
 
     private func getLogits(tokens: [llama_token], logits_start_index: Int = 0, seqId: llama_seq_id = 0) -> UnsafeMutablePointer<Float>? {
@@ -530,13 +543,19 @@ final class ZenzContext {
 
         // Manage KV cache: remove entries that differ from previous input
         let prefixCacheCount: Int
+        // The rows this evaluation takes over from the last one (see `keptLogits`)
+        var kept = ZenzKeptLogits.none
         do {
             let pos_max = llama_kv_cache_seq_pos_max(self.context, seqId)
             debug("pos max:", pos_max, "prevInput count:", effectivePrevInput.count, "tokens count:", tokens.count)
             let commonTokens = effectivePrevInput.commonPrefix(with: tokens)
+            // Only the evaluation's own sequence keeps rows, and only when its cache was not taken from the other one
+            if Self.keepsLogits, seqId == self.evalSeqId, effectivePrevInput == currentPrevInput, self.keptLogitsTokens == currentPrevInput {
+                kept = ZenzKeptLogits.plan(previousTokens: self.keptLogitsTokens, previousStart: self.keptLogitsStart, tokens: tokens, start: logits_start_index)
+            }
             // Remove KV cache from position commonTokens.count onwards to recompute divergent part
             // removed range: [llama_pos(commonTokens.count), inf)
-            prefixCacheCount = min(commonTokens.count, logits_start_index)
+            prefixCacheCount = kept.rowCount > 0 ? logits_start_index + kept.rowCount : min(commonTokens.count, logits_start_index)
             llama_kv_cache_seq_rm(context, seqId, llama_pos(prefixCacheCount), -1)
             debug("new pos max:", llama_kv_cache_seq_pos_max(self.context, seqId), "commonTokens:", commonTokens.count)
         }
@@ -549,14 +568,50 @@ final class ZenzContext {
         for i in tokens.indices.dropFirst(prefixCacheCount) {
             llama_batch_add(&self.batch, tokens[i], Int32(i), [seqId], logits: logits_start_index <= i)
         }
-        // 評価
-        if llama_decode(context, self.batch) != 0 {
+        // 評価 (nothing is left to compute when every token is shared with the last evaluation)
+        if self.batch.n_tokens > 0, llama_decode(context, self.batch) != 0 {
             debug("llama_decode() failed")
+            if seqId == self.evalSeqId {
+                self.keptLogitsTokens = []
+            }
             return nil
         }
         // update cached input for next call (for KV cache management)
         self.prevInputBySeq[seqId] = tokens
-        return llama_get_logits(context)
+        guard seqId == self.evalSeqId, Self.keepsLogits else {
+            return llama_get_logits(context)
+        }
+        // The rows taken over and the rows just computed, as one run of rows from `logits_start_index`
+        let vocabularySize = self.vocabSize
+        let rowCount = max(0, tokens.count - logits_start_index)
+        let computedRowCount = rowCount - kept.rowCount
+        let computed = computedRowCount > 0 ? llama_get_logits(context) : nil
+        if computedRowCount > 0, computed == nil {
+            self.keptLogitsTokens = []
+            return nil
+        }
+        if self.keptLogitsRowCapacity < rowCount || self.keptLogits == nil {
+            let capacity = max(rowCount, 64)
+            let rows = UnsafeMutablePointer<Float>.allocate(capacity: capacity * vocabularySize)
+            if kept.rowCount > 0, let last = self.keptLogits {
+                rows.update(from: last + kept.rowOffset * vocabularySize, count: kept.rowCount * vocabularySize)
+            }
+            self.keptLogits?.deallocate()
+            self.keptLogits = rows
+            self.keptLogitsRowCapacity = capacity
+        } else if kept.rowCount > 0, kept.rowOffset > 0, let rows = self.keptLogits {
+            // To the front, over itself: `update(from:count:)` copies as memmove does
+            rows.update(from: rows + kept.rowOffset * vocabularySize, count: kept.rowCount * vocabularySize)
+        }
+        guard let rows = self.keptLogits else {
+            return nil
+        }
+        if let computed, computedRowCount > 0 {
+            (rows + kept.rowCount * vocabularySize).update(from: computed, count: computedRowCount * vocabularySize)
+        }
+        self.keptLogitsStart = logits_start_index
+        self.keptLogitsTokens = tokens
+        return rows
     }
 
     func previousEvaluationPrompt() -> String {
