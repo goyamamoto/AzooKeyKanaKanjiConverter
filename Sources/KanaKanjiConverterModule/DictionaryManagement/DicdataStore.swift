@@ -412,7 +412,8 @@ public final class DicdataStore {
             // of the reading, as the dynamic user dictionary below is and as the filter on it at the end expects. Under
             // the offset, a word ending at the character just typed was dropped by that filter, so unsaved learning
             // never reached a conversion made a character at a time
-            for (offset, dicdata) in result.dicdata {
+            // By offset: a dictionary has no order of its own (see the note on `targetLOUDS` below)
+            for (offset, dicdata) in result.dicdata.sorted(by: { $0.key < $1.key }) {
                 let depth = offset + 1
                 for data in dicdata {
                     if info.penalty.isZero {
@@ -473,13 +474,17 @@ public final class DicdataStore {
                     }
                 }
             ),
-            targetLOUDS.map {
+            // The dictionaries in a set order, and the words of the temporary ones by their length: Swift keeps a
+            // Dictionary in an order that changes with every process, and the order of the words reaches the
+            // lattice's nodes, and from there every place that takes the first of equals (the same keys gave
+            // 大正 / 大小 / 対象 … in one run and 大正 / 対象 / … / 大小 in the next)
+            targetLOUDS.sorted { $0.key < $1.key }.map {
                 (
                     $0.key.hasPrefix(Self.rendakuKeyPrefix) ? String($0.key.dropFirst(Self.rendakuKeyPrefix.count)) : $0.key,
                     $0.value.indicesInDepth(depth: minCount - 1 ..< .max)
                 )
             },
-            dynamicDicdata.flatMap {
+            dynamicDicdata.sorted { $0.key < $1.key }.flatMap {
                 minCount < $0.key + 1 ? $0.value : []
             },
             rendakuOriginals
@@ -504,7 +509,9 @@ public final class DicdataStore {
 
     package func getDicdataFromLoudstxt3(identifier: String, indices: some Sequence<Int>, state: DicdataStoreState) -> [DicdataElement] {
         // Group indices by shard
-        let dict = [Int: [Int]].init(grouping: indices, by: { $0 >> DictionaryBuilder.shardShift })
+        // The entries by their index, shard by shard: `indices` may be a Set, and the grouping is a Dictionary, both
+        // in an order that changes with every process
+        let dict = [Int: [Int]].init(grouping: indices.sorted(), by: { $0 >> DictionaryBuilder.shardShift }).sorted { $0.key < $1.key }
         var data: [DicdataElement] = []
         if identifier == "user", let userDictionaryURL = state.userDictionaryURL {
             for (key, value) in dict {

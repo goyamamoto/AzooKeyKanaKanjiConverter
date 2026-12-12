@@ -843,6 +843,22 @@ extension Kana2Kanji {
         inputData.isAtEndIndex ? nil : inputData.convertTargetCursorPosition
     }
 
+    /// The draft to review next after the model's correction: of the drafts other than the one reviewed that satisfy the
+    /// new constraint, the one the dictionary values most, which is what a search under the constraint would find,
+    /// without the search. The first to satisfy it was taken before, in the order the dictionaries happened to be
+    /// visited in: 大小 or 大正 for たいしょう corrected to 大…, from one run to the next, and never the dictionary's
+    /// best, 大賞. Of drafts valued alike, the earlier
+    static func retryIndex(among candidates: [Candidate], except reviewed: Int, where satisfies: (Candidate) -> Bool) -> Int? {
+        var best: Int?
+        for (index, candidate) in candidates.enumerated() where index != reviewed && satisfies(candidate) {
+            if let current = best, candidates[current].value >= candidate.value {
+                continue
+            }
+            best = index
+        }
+        return best
+    }
+
     private func review(
         candidateIndex: Int,
         candidates: [Candidate],
@@ -871,11 +887,9 @@ extension Kana2Kanji {
                     // `ignoreMemoryAndUserDictionary`でない場合、学習候補がモデルにリジェクトされた可能性を検討する
                     debug("same constraint (fixRequired), but retry without memory and user dictionary:", newConstraint)
                     constraint.ignoreMemoryAndUserDictionary = true
-                    for (i, candidate) in candidates.indexed() where i != candidateIndex {
-                        if self.candidate(candidate, satisfies: newConstraint) && self.heuristicRetryValidation(candidate.text) {
-                            debug("found \(candidate.text) as another retry")
-                            return .retry(candidateIndex: i)
-                        }
+                    if let i = Self.retryIndex(among: candidates, except: candidateIndex, where: { self.candidate($0, satisfies: newConstraint) && self.heuristicRetryValidation($0.text) }) {
+                        debug("found \(candidates[i].text) as another retry")
+                        return .retry(candidateIndex: i)
                     }
                     return .continue
                 } else {
@@ -893,11 +907,9 @@ extension Kana2Kanji {
                 // もし制約を満たす候補があるならそれを使って再レビューチャレンジを戦うことで、推論を減らせる
                 // この処理の正当性は、prefix constraintが漸進的に更新され、candidatesの構築時に可能な候補がすべて確認されたことに由来する
                 // このため、学習候補などが最終ドラフトとして採択され、prefix constraintが漸進的更新になっていない場合（!isIncrementalUpdate）この処理は行わない
-                for (i, candidate) in candidates.indexed() where i != candidateIndex {
-                    if self.candidate(candidate, satisfies: newConstraint) && self.heuristicRetryValidation(candidate.text) {
-                        debug("found \(candidate.text) as another retry")
-                        return .retry(candidateIndex: i)
-                    }
+                if let i = Self.retryIndex(among: candidates, except: candidateIndex, where: { self.candidate($0, satisfies: newConstraint) && self.heuristicRetryValidation($0.text) }) {
+                    debug("found \(candidates[i].text) as another retry")
+                    return .retry(candidateIndex: i)
                 }
             }
             return .continue
@@ -915,11 +927,9 @@ extension Kana2Kanji {
                     // `ignoreMemoryAndUserDictionary`でない場合、学習候補がモデルにリジェクトされた可能性を検討する
                     debug("same constraint (wholeResult), but retry without memory and user dictionary:", constraint)
                     constraint.ignoreMemoryAndUserDictionary = true
-                    for (i, candidate) in candidates.indexed() where i != candidateIndex {
-                        if self.candidate(candidate, satisfies: newConstraint) && self.heuristicRetryValidation(candidate.text) {
-                            debug("found \(candidate.text) as another retry")
-                            return .retry(candidateIndex: i)
-                        }
+                    if let i = Self.retryIndex(among: candidates, except: candidateIndex, where: { self.candidate($0, satisfies: newConstraint) && self.heuristicRetryValidation($0.text) }) {
+                        debug("found \(candidates[i].text) as another retry")
+                        return .retry(candidateIndex: i)
                     }
                     return .continue
                 } else {
@@ -936,11 +946,9 @@ extension Kana2Kanji {
             if isIncrementalUpdate {
                 // もし制約を満たす候補があるならそれを使って再レビューチャレンジを戦うことで、推論を減らせる
                 // 上記と同様に、prefix constraintが漸進的更新になっていない場合（!isIncrementalUpdate）この処理は行わない
-                for (i, candidate) in candidates.indexed() where i != candidateIndex {
-                    if self.candidate(candidate, satisfies: newConstraint) && self.heuristicRetryValidation(candidate.text) {
-                        debug("found \(candidate.text) as another retry")
-                        return .retry(candidateIndex: i)
-                    }
+                if let i = Self.retryIndex(among: candidates, except: candidateIndex, where: { self.candidate($0, satisfies: newConstraint) && self.heuristicRetryValidation($0.text) }) {
+                    debug("found \(candidates[i].text) as another retry")
+                    return .retry(candidateIndex: i)
                 }
             }
             return .continue
