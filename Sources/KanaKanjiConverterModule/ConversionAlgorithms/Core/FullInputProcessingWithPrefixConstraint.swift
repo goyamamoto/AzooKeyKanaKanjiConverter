@@ -76,6 +76,7 @@ extension Kana2Kanji {
         N_best: Int,
         constraint: PrefixConstraint,
         preprocessedLattice: Lattice? = nil,
+        boundary: LatticeBoundary? = nil,
         dicdataStoreState: DicdataStoreState
     ) -> (result: LatticeNode, lattice: Lattice) {
         debug("新規に計算を行います。inputされた文字列は\(inputData.input.count)文字分の\(inputData.convertTarget)。制約は\(constraint)")
@@ -122,6 +123,9 @@ extension Kana2Kanji {
             // それぞれのnodeに対して
             for node in nodeArray {
                 if node.prevs.isEmpty {
+                    continue
+                }
+                if let boundary, boundary.isCrossed(by: node.range) {
                     continue
                 }
                 if N_best == 1, let previous = node.prevs.first {

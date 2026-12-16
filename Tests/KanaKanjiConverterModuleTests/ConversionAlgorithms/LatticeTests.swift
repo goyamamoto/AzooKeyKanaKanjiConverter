@@ -92,4 +92,28 @@ final class LatticeTests: XCTestCase {
             }
         }
     }
+
+    func testBoundaryIsCrossedOnlyByWordsThatRunAcrossIt() throws {
+        var text = ComposingText()
+        text.insertAtCursorPosition("guntominkan", inputStyle: .roman2kana)
+        XCTAssertNil(LatticeBoundary(cursorOf: text))
+        _ = text.moveCursorFromCursorPosition(count: 3 - text.convertTarget.count)
+        let boundary = try XCTUnwrap(LatticeBoundary(cursorOf: text))
+        XCTAssertFalse(boundary.isCrossed(by: .surface(from: 0, to: 3)))
+        XCTAssertFalse(boundary.isCrossed(by: .surface(from: 3, to: 5)))
+        XCTAssertTrue(boundary.isCrossed(by: .surface(from: 2, to: 4)))
+        XCTAssertFalse(boundary.isCrossed(by: .input(from: 0, to: 5)))
+        XCTAssertTrue(boundary.isCrossed(by: .input(from: 3, to: 7)))
+    }
+
+    func testSentenceHeadIsPutBeforeTheQuestionAndTakenOffTheAnswer() throws {
+        XCTAssertNil(Kana2Kanji.SentenceHead([]))
+        let head = try XCTUnwrap(Kana2Kanji.SentenceHead([DicdataElement(word: "軍と", ruby: "グント", cid: 0, mid: 0, value: 0)]))
+        XCTAssertEqual(head.reading(before: "みんかん"), "グントみんかん")
+        let constraint = head.joined(to: Kana2Kanji.PrefixConstraint(Array("民".utf8)))
+        XCTAssertEqual(String(decoding: constraint.constraint, as: UTF8.self), "軍と民")
+        XCTAssertEqual(constraint.acceptedByteCount, "軍と".utf8.count)
+        XCTAssertEqual(head.removed(from: .fixRequired(prefixConstraint: Array("軍と民間".utf8), likelihood: nil)), .fixRequired(prefixConstraint: Array("民間".utf8), likelihood: nil))
+        XCTAssertEqual(head.removed(from: .wholeResult("軍と民間")), .wholeResult("民間"))
+    }
 }

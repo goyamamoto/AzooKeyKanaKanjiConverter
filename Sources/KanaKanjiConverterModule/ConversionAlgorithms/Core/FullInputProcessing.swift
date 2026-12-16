@@ -32,6 +32,7 @@ extension Kana2Kanji {
         N_best: Int,
         needTypoCorrection: Bool,
         preprocessedLattice: Lattice? = nil,
+        boundary: LatticeBoundary? = nil,
         dicdataStoreState: DicdataStoreState
     ) -> (result: LatticeNode, lattice: Lattice) {
         debug("新規に計算を行います。inputされた文字列は\(inputData.input.count)文字分の\(inputData.convertTarget)")
@@ -74,6 +75,9 @@ extension Kana2Kanji {
             // それぞれのnodeに対して
             for node in nodeArray {
                 if node.prevs.isEmpty {
+                    continue
+                }
+                if let boundary, boundary.isCrossed(by: node.range) {
                     continue
                 }
                 if self.dicdataStore.shouldBeRemoved(data: node.data) {

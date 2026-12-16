@@ -990,7 +990,23 @@ public final class KanaKanjiConverter {
     ///   重複のない変換候補。
     /// - Note:
     ///   現在の実装は非常に複雑な方法で候補の順序を決定している。
-    private func processResult(inputData: ComposingText, result: (result: LatticeNode, lattice: Lattice), options: ConvertRequestOptions) -> ConversionResult {
+    /// The words of `candidateData` up to `boundary`, which none of them runs across
+    private static func clause(of candidateData: CandidateData, endingAt boundary: LatticeBoundary) -> Candidate {
+        var count = 0
+        let data = Array(candidateData.data.prefix { element in
+            defer { count += element.ruby.count }
+            return count < boundary.surfaceIndex
+        })
+        return Candidate(
+            text: data.map(\.word).joined(),
+            value: candidateData.clauses.last?.value ?? 0,
+            composingCount: .surfaceCount(boundary.surfaceIndex),
+            lastMid: data.last?.mid ?? MIDData.EOS.mid,
+            data: data
+        )
+    }
+
+    private func processResult(inputData: ComposingText, result: (result: LatticeNode, lattice: Lattice), options: ConvertRequestOptions, boundary: LatticeBoundary? = nil) -> ConversionResult {
         self.updateCurrentSessionState {
             $0.previousInputData = inputData
             $0.lattice = result.lattice
@@ -1146,6 +1162,9 @@ public final class KanaKanjiConverter {
         // 文節のみ変換するパターン（上位5件）
         let uniqueFirstClauseCandidates = self.candidates(
             self.getUniqueCandidate((consume clauseResult).lazy.map {(candidateData: CandidateData) -> Candidate in
+                if let boundary {
+                    return Self.clause(of: candidateData, endingAt: boundary)
+                }
                 let first = candidateData.clauses.first!
                 let count = max(0, first.clause.dataEndIndex)
                 return Candidate(
@@ -1261,7 +1280,7 @@ public final class KanaKanjiConverter {
     ///   - N_best: 計算途中で保存する候補数。実際に得られる候補数とは異なる。
     /// - Returns:
     ///   結果のラティスノードと、計算済みノードの全体
-    private func convertToLattice(_ inputData: ComposingText, N_best: Int, zenzaiMode: ConvertRequestOptions.ZenzaiMode, needTypoCorrection: Bool) -> (result: LatticeNode, lattice: Lattice)? {
+    private func convertToLattice(_ inputData: ComposingText, N_best: Int, zenzaiMode: ConvertRequestOptions.ZenzaiMode, needTypoCorrection: Bool, boundary: LatticeBoundary? = nil, precedingWords: [DicdataElement] = []) -> (result: LatticeNode, lattice: Lattice)? {
         if inputData.convertTarget.isEmpty {
             return nil
         }
@@ -1276,6 +1295,8 @@ public final class KanaKanjiConverter {
                 inferenceLimit: zenzaiMode.inferenceLimit,
                 requestRichCandidates: zenzaiMode.requestRichCandidates,
                 thorough: zenzaiMode.thorough,
+                boundary: boundary,
+                sentenceHead: .init(precedingWords),
                 secondOpinion: self.getSecondOpinion(zenzaiMode),
                 personalizationMode: self.getZenzaiPersonalization(mode: zenzaiMode.personalizationMode),
                 versionDependentConfig: zenzaiMode.versionDependentMode,
@@ -1289,12 +1310,14 @@ public final class KanaKanjiConverter {
             return (result, nodes)
         }
 
-        guard let previousInputData = self.currentSessionState.previousInputData else {
+        // The differential searches below go on from the previous search's states, which a boundary would leave half done
+        guard boundary == nil, let previousInputData = self.currentSessionState.previousInputData else {
             debug("\(#function): 新規計算用の関数を呼びますA")
             let result = converter.kana2lattice_all(
                 inputData,
                 N_best: N_best,
                 needTypoCorrection: needTypoCorrection,
+                boundary: boundary,
                 dicdataStoreState: self.dicdataStoreState
             )
             self.updateCurrentSessionState {
@@ -1378,10 +1401,22 @@ public final class KanaKanjiConverter {
         self.dicdataStoreState.updateIfRequired(options: options)
         let needTypoCorrection = self.isClassicTypoCorrectionEnabled(options)
 
-        guard let result = self.convertToLattice(inputData, N_best: options.N_best, zenzaiMode: options.zenzaiMode, needTypoCorrection: needTypoCorrection) else {
+        // Where the first clause ends is a condition of the search; what is converted is the whole input
+        let boundary = options.endsClauseAtCursor ? LatticeBoundary(cursorOf: inputData) : nil
+        var inputData = inputData
+        if options.endsClauseAtCursor {
+            _ = inputData.moveCursorFromCursorPosition(count: inputData.convertTarget.count - inputData.convertTargetCursorPosition)
+        }
+        guard let result = self.convertToLattice(inputData, N_best: options.N_best, zenzaiMode: options.zenzaiMode, needTypoCorrection: needTypoCorrection, boundary: boundary, precedingWords: options.precedingWords) else {
             return ConversionResult(mainResults: [], predictionResults: [], englishPredictionResults: [], firstClauseResults: [])
         }
-        return self.processResult(inputData: inputData, result: result, options: options)
+        let processed = self.processResult(inputData: inputData, result: result, options: options, boundary: boundary)
+        if boundary != nil, !options.zenzaiMode.enabled {
+            self.updateCurrentSessionState {
+                $0.previousInputData = nil
+            }
+        }
+        return processed
     }
 
     private func isClassicTypoCorrectionEnabled(_ options: ConvertRequestOptions) -> Bool {

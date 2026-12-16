@@ -50,6 +50,8 @@ struct ZenzResolvedConversionCacheKey: Equatable, Hashable {
     var input: [ComposingText.InputElement]
     var convertTarget: String
     var convertTargetCursorPosition: Int?
+    var boundary: LatticeBoundary?
+    var sentenceHead: Kana2Kanji.SentenceHead?
     var keyboardLanguage: KeyboardLanguage
     var versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode
     var prefixConstraint: Kana2Kanji.PrefixConstraint
@@ -60,6 +62,8 @@ struct ZenzDraftConversionCacheKey: Equatable, Hashable {
     var input: [ComposingText.InputElement]
     var convertTarget: String
     var convertTargetCursorPosition: Int?
+    var boundary: LatticeBoundary?
+    var sentenceHead: Kana2Kanji.SentenceHead?
     var keyboardLanguage: KeyboardLanguage
     var versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode
     var prefixConstraint: Kana2Kanji.PrefixConstraint

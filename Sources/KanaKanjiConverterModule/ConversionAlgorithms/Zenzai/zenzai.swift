@@ -204,6 +204,59 @@ extension Kana2Kanji {
         var threshold: Float
         var memoizationCache: ZenzaiMemoizationCache
     }
+    /// The words the sentence begins with that are decided already: the clauses before the input. The search converts the
+    /// input alone, and the model is asked about the sentence as a whole, the question it was trained on: the words are
+    /// put back before what it reads and judges, and taken off its answers. It scores them but does not correct them
+    struct SentenceHead: Sendable, Equatable, Hashable {
+        private var words: [DicdataElement]
+        private var ruby: String
+        private var text: String
+
+        init?(_ words: [DicdataElement]) {
+            guard !words.isEmpty else {
+                return nil
+            }
+            self.words = words
+            self.ruby = words.map(\.ruby).joined()
+            self.text = words.map(\.word).joined()
+        }
+
+        func reading(before input: String) -> String {
+            self.ruby + input
+        }
+
+        func joined(to candidate: Candidate) -> Candidate {
+            var candidate = candidate
+            candidate.text = self.text + candidate.text
+            candidate.data = self.words + candidate.data
+            return candidate
+        }
+
+        func joined(to constraint: PrefixConstraint) -> PrefixConstraint {
+            var constraint = constraint
+            constraint.constraint = Array(self.text.utf8) + constraint.constraint
+            constraint.acceptedByteCount += self.text.utf8.count
+            return constraint
+        }
+
+        /// `result`, the model's answer about the sentence, as its answer about the input
+        func removed(from result: CandidateEvaluationResult) -> CandidateEvaluationResult {
+            let count = self.text.utf8.count
+            return switch result {
+            case .error:
+                .error
+            case .pass(let score, let alternatives, let likelihood):
+                .pass(score: score, alternativeConstraints: alternatives.map {
+                    .init(probabilityRatio: $0.probabilityRatio, prefixConstraint: Array($0.prefixConstraint.dropFirst(count)))
+                }, likelihood: likelihood)
+            case .fixRequired(let prefix, let likelihood):
+                .fixRequired(prefixConstraint: Array(prefix.dropFirst(count)), likelihood: likelihood)
+            case .wholeResult(let whole):
+                .wholeResult(String(decoding: whole.utf8.dropFirst(count), as: UTF8.self))
+            }
+        }
+    }
+
     /// How many of the likeliest candidates the second model scores
     static let secondOpinionCandidateCount = 4
 
@@ -215,6 +268,8 @@ extension Kana2Kanji {
         inferenceLimit: Int,
         requestRichCandidates: Bool,
         thorough: Bool = false,
+        boundary: LatticeBoundary? = nil,
+        sentenceHead: SentenceHead? = nil,
         secondOpinion: SecondOpinion? = nil,
         personalizationMode: (mode: ConvertRequestOptions.ZenzaiMode.PersonalizationMode, base: EfficientNGram, personal: EfficientNGram)?,
         versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode,
@@ -239,13 +294,19 @@ extension Kana2Kanji {
         } else {
             zenzaiCache?.getNewConstraint(for: latticeInputData) ?? PrefixConstraint([])
         }
-        let prefixCandidate = zenzaiCache?.prefixCandidate(remainingIn: latticeInputData)
+        // The decided words are given as the sentence's head, not looked for in the input
+        if sentenceHead != nil {
+            constraint.fixedPrefix = nil
+        }
+        let prefixCandidate = sentenceHead == nil ? zenzaiCache?.prefixCandidate(remainingIn: latticeInputData) : nil
         let sharesResults = !requestRichCandidates && !thorough && personalizationMode == nil && dicdataStoreState.canShareStaticConversionResults()
         let resolvedConversionCacheKey: ZenzResolvedConversionCacheKey? = sharesResults
             ? ZenzResolvedConversionCacheKey(
                 input: latticeInputData.input,
                 convertTarget: latticeInputData.convertTarget,
                 convertTargetCursorPosition: zenzInputCursorPosition,
+                boundary: boundary,
+                sentenceHead: sentenceHead,
                 keyboardLanguage: dicdataStoreState.keyboardLanguage,
                 versionDependentConfig: versionDependentConfig,
                 prefixConstraint: constraint,
@@ -342,8 +403,8 @@ extension Kana2Kanji {
                 var scored: [(node: RegisteredNode, candidate: Candidate, first: Float, second: Float)] = []
                 for item in ranked.prefix(Self.secondOpinionCandidateCount) {
                     let result = secondOpinion.model.candidateEvaluate(
-                        convertTarget: inputData.convertTarget,
-                        candidates: [item.candidate],
+                        convertTarget: sentenceHead?.reading(before: inputData.convertTarget) ?? inputData.convertTarget,
+                        candidates: [sentenceHead?.joined(to: item.candidate) ?? item.candidate],
                         requestRichCandidates: false,
                         prefixConstraint: PrefixConstraint([]),
                         personalizationMode: nil,
@@ -388,6 +449,7 @@ extension Kana2Kanji {
                 N_best: 1,
                 constraint: constraint,
                 preprocessedLattice: lattice,
+                boundary: boundary,
                 dicdataStoreState: dicdataStoreState
             )
             let candidates = found.result.getCandidateData().map(self.processClauseCandidate)
@@ -404,16 +466,17 @@ extension Kana2Kanji {
                 return .pass(score: 0, alternativeConstraints: [], likelihood: nil)
             }
             inferenceLimit -= 1
-            return zenz.candidateEvaluate(
-                convertTarget: inputData.convertTarget,
+            let result = zenz.candidateEvaluate(
+                convertTarget: sentenceHead?.reading(before: inputData.convertTarget) ?? inputData.convertTarget,
                 convertTargetCursorPosition: zenzInputCursorPosition,
-                candidates: [candidate],
+                candidates: [sentenceHead?.joined(to: candidate) ?? candidate],
                 requestRichCandidates: rich,
-                prefixConstraint: constraint,
+                prefixConstraint: sentenceHead?.joined(to: constraint) ?? constraint,
                 personalizationMode: personalizationMode,
                 versionDependentConfig: versionDependentConfig,
                 memoizationCache: zenzaiMemoizationCache
             )
+            return sentenceHead?.removed(from: result) ?? result
         }
         /// Follows the model's corrections from `start` for up to `steps` inferences, noting every candidate it judges:
         /// a plainer run of the loop below, for the other readings a thorough conversion weighs
@@ -460,6 +523,8 @@ extension Kana2Kanji {
                     input: latticeInputData.input,
                     convertTarget: latticeInputData.convertTarget,
                     convertTargetCursorPosition: zenzInputCursorPosition,
+                    boundary: boundary,
+                    sentenceHead: sentenceHead,
                     keyboardLanguage: dicdataStoreState.keyboardLanguage,
                     versionDependentConfig: versionDependentConfig,
                     prefixConstraint: constraint
@@ -508,6 +573,7 @@ extension Kana2Kanji {
                     N_best: 2,
                     needTypoCorrection: false,
                     preprocessedLattice: preprocessedLattice,
+                    boundary: boundary,
                     dicdataStoreState: dicdataStoreState
                 )
             } else {
@@ -521,6 +587,7 @@ extension Kana2Kanji {
                     N_best: constrainedNBest,
                     constraint: constraint,
                     preprocessedLattice: preprocessedLattice,
+                    boundary: boundary,
                     dicdataStoreState: dicdataStoreState
                 )
             }
@@ -572,6 +639,12 @@ extension Kana2Kanji {
                     let chosen = choosing(last) ?? last
                     let stands = PrefixConstraint(Array(chosen.text.utf8), fixedPrefix: constraint.fixedPrefix)
                     return (eosNode, lattice, makeCache(constraint: stands, satisfyingCandidate: chosen, evaluatedSatisfyingCandidate: chosen))
+                }
+                // What was carried over from the conversion before was settled without the clause end asked for now, or
+                // for a sentence that began otherwise: where the two cannot both hold, the search starts over
+                if boundary != nil || sentenceHead != nil, !constraint.isEmpty {
+                    constraint = PrefixConstraint([])
+                    continue
                 }
                 // Emptyの場合
                 // 制約が満たせない場合は無視する

@@ -53,8 +53,10 @@ public struct ConvertRequestOptions: Sendable {
     ///   - experimentalZenzaiPredictiveInput: Zenzai の予測入力フォールバックを有効にします（experimental）。
     ///   - typoCorrectionMode: 通常の変換リクエストで classic typo correction をどう扱うかを指定します。
     ///   - supplementaryDictionaryURL: 内蔵辞書にない語を補う辞書（`supplement.louds` などを置いたディレクトリ）を指定します。
+    ///   - endsClauseAtCursor: `true`の場合、カーソルの位置を先頭の文節の終わりとして、入力全体を変換します。カーソルをまたぐ語は使われず、`firstClauseResults`はカーソルまでの変換になります。`false`の場合、カーソルまでの入力だけを変換します。
+    ///   - precedingWords: 同じ文の中で、入力の前にあってすでに決まっている語を指定します。Zenzai はこれを含めた文全体を評価します。
     ///   - metadata: メタデータを指定します。詳しくは`ConvertRequestOptions.Metadata`を参照してください。
-    public init(N_best: Int = 10, requireJapanesePrediction: PredictionMode, requireEnglishPrediction: PredictionMode, keyboardLanguage: KeyboardLanguage, englishCandidateInRoman2KanaInput: Bool = false, fullWidthRomanCandidate: Bool = false, halfWidthKanaCandidate: Bool = false, learningType: LearningType, maxMemoryCount: Int = 65536, shouldResetMemory: Bool = false, memoryDirectoryURL: URL, sharedContainerURL: URL, textReplacer: TextReplacer, specialCandidateProviders: [any SpecialCandidateProvider]?, zenzaiMode: ZenzaiMode = .off, preloadDictionary: Bool = false, experimentalZenzaiPredictiveInput: Bool = false, typoCorrectionMode: TypoCorrectionMode = .automatic, supplementaryDictionaryURL: URL? = nil, metadata: ConvertRequestOptions.Metadata?) {
+    public init(N_best: Int = 10, requireJapanesePrediction: PredictionMode, requireEnglishPrediction: PredictionMode, keyboardLanguage: KeyboardLanguage, englishCandidateInRoman2KanaInput: Bool = false, fullWidthRomanCandidate: Bool = false, halfWidthKanaCandidate: Bool = false, learningType: LearningType, maxMemoryCount: Int = 65536, shouldResetMemory: Bool = false, memoryDirectoryURL: URL, sharedContainerURL: URL, textReplacer: TextReplacer, specialCandidateProviders: [any SpecialCandidateProvider]?, zenzaiMode: ZenzaiMode = .off, preloadDictionary: Bool = false, experimentalZenzaiPredictiveInput: Bool = false, typoCorrectionMode: TypoCorrectionMode = .automatic, supplementaryDictionaryURL: URL? = nil, endsClauseAtCursor: Bool = false, precedingWords: [DicdataElement] = [], metadata: ConvertRequestOptions.Metadata?) {
         self.N_best = N_best
         self.requireJapanesePrediction = requireJapanesePrediction
         self.requireEnglishPrediction = requireEnglishPrediction
@@ -75,6 +77,8 @@ public struct ConvertRequestOptions: Sendable {
         self.experimentalZenzaiPredictiveInput = experimentalZenzaiPredictiveInput
         self.typoCorrectionMode = typoCorrectionMode
         self.supplementaryDictionaryURL = supplementaryDictionaryURL
+        self.endsClauseAtCursor = endsClauseAtCursor
+        self.precedingWords = precedingWords
 
         if shouldResetMemory {
             print("Warning: Passing `shouldResetMemory: true` in `ConvertRequestOptions` is deprecated. Use `KanaKanjiConverter.resetMemory` instead.")
@@ -101,6 +105,10 @@ public struct ConvertRequestOptions: Sendable {
     /// providers to generate "special" candidates such as Unicode conversion.
     public var specialCandidateProviders: [any SpecialCandidateProvider]
     public var zenzaiMode: ZenzaiMode
+    /// The cursor is where the first clause ends: the whole input is converted, with no word running across it
+    public var endsClauseAtCursor: Bool
+    /// The words of the same sentence before the input that are decided already: Zenzai judges the sentence with them
+    public var precedingWords: [DicdataElement]
     public var preloadDictionary: Bool
     /// Enable experimental predictive input for Zenzai fallback candidates.
     public var experimentalZenzaiPredictiveInput: Bool

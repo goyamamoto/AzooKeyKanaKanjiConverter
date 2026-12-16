@@ -110,6 +110,33 @@ struct LatticeDualIndexMap: Sendable {
     }
 }
 
+/// A place in the input that a word may end or start at but not run across: where the user ended a clause. It is a
+/// condition of the search alone: the lattice holds every word of the input whatever the condition is, so the lattice
+/// built for an input serves each place asked about.
+struct LatticeBoundary: Sendable, Equatable, Hashable {
+    var surfaceIndex: Int
+    private var inputIndex: Int?
+
+    /// The cursor of `composingText`. Nil at either end, where no word could run across
+    init?(cursorOf composingText: ComposingText) {
+        let surfaceIndex = composingText.convertTargetCursorPosition
+        guard 0 < surfaceIndex, surfaceIndex < composingText.convertTarget.count else {
+            return nil
+        }
+        self.surfaceIndex = surfaceIndex
+        self.inputIndex = LatticeDualIndexMap(composingText).dualIndex(for: .surface(surfaceIndex)).inputIndex
+    }
+
+    func isCrossed(by range: Lattice.LatticeRange) -> Bool {
+        switch range {
+        case .surface(let from, let to):
+            from < self.surfaceIndex && self.surfaceIndex < to
+        case .input(let from, let to):
+            self.inputIndex.map { from < $0 && $0 < to } ?? false
+        }
+    }
+}
+
 struct Lattice: Sequence {
     typealias Element = LatticeNodeArray
 
