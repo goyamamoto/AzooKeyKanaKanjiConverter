@@ -144,6 +144,16 @@ package final class Zenz {
         }
     }
 
+    /// What the model writes for `input`, and how likely it finds that text (see `ZenzInputLikelihood.written`)
+    func written(_ input: String, leftSideContext: String) -> (text: String, logProbability: Float)? {
+        self.inferenceLock.withLock {
+            guard let zenzContext else {
+                return nil
+            }
+            return ZenzInputLikelihood.written(context: zenzContext, input: input, leftSideContext: leftSideContext)
+        }
+    }
+
     package func pureGreedyDecoding(pureInput: String, maxCount: Int = .max) -> String {
         self.inferenceLock.withLock {
             guard let zenzContext else {
