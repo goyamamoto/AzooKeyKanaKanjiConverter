@@ -19,8 +19,9 @@ enum ZenzInputLikelihood {
     }
 
     /// What the model writes for `input`, a reading in katakana, taking the likeliest token each time, and how likely it
-    /// finds that text as written Japanese: put where the text to the left goes, which the model has learned to read
-    static func written(context: ZenzContext, input: String, leftSideContext: String) -> (text: String, logProbability: Float)? {
+    /// finds that text as written Japanese: put where the text to the left goes, which the model has learned to read. Nil
+    /// once `cancellation` calls it off, looked at before each inference
+    static func written(context: ZenzContext, input: String, leftSideContext: String, cancellation: ConvertRequestOptions.ZenzaiMode.Cancellation? = nil) -> (text: String, logProbability: Float)? {
         let left = String(leftSideContext.suffix(40))
         let prompt = (left.isEmpty ? "" : contextTag + left) + inputTag + input + outputTag
         var tokens = context.encode(prompt, addBOS: true)
@@ -28,7 +29,7 @@ enum ZenzInputLikelihood {
         let vocabSize = context.vocabSize
         // Written text is never much longer than its reading
         while tokens.count - count < input.count + 8 {
-            guard let logits = context.evaluationLogits(tokens: tokens, startOffset: tokens.count - 1) else {
+            guard cancellation?.isCancelled != true, let logits = context.evaluationLogits(tokens: tokens, startOffset: tokens.count - 1) else {
                 return nil
             }
             var best = 0
@@ -41,7 +42,7 @@ enum ZenzInputLikelihood {
             tokens.append(.init(best))
         }
         let text = context.decodeTokens(Array(tokens.dropFirst(count)))
-        guard !text.isEmpty, let score = self.logProbability(context: context, of: text, after: contextTag + left) else {
+        guard !text.isEmpty, cancellation?.isCancelled != true, let score = self.logProbability(context: context, of: text, after: contextTag + left) else {
             return nil
         }
         return (text, score)
@@ -80,9 +81,9 @@ enum ZenzInputLikelihood {
 extension KanaKanjiConverter {
     /// What the model writes for `input` (a reading in katakana, with letters typed as letters) and how likely it finds that
     /// text as written Japanese (see `ZenzInputLikelihood.written`): がわ reads alike whether it is 側 or a part of a name,
-    /// and only the written text tells them apart. Nil without the model
-    public func zenzaiWritten(_ input: String, leftSideContext: String = "", modelURL: URL) -> (text: String, logProbability: Float)? {
-        self.getScoringModel(modelURL: modelURL)?.written(input, leftSideContext: leftSideContext)
+    /// and only the written text tells them apart. Nil without the model, and once `cancellation` calls it off
+    public func zenzaiWritten(_ input: String, leftSideContext: String = "", modelURL: URL, cancellation: ConvertRequestOptions.ZenzaiMode.Cancellation? = nil) -> (text: String, logProbability: Float)? {
+        self.getScoringModel(modelURL: modelURL)?.written(input, leftSideContext: leftSideContext, cancellation: cancellation)
     }
 
     /// The log-probability Zenzai gives `input` (a reading in katakana, with letters typed as letters) after
