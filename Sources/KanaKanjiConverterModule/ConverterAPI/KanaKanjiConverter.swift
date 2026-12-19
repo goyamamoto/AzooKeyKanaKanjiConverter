@@ -477,6 +477,26 @@ public final class KanaKanjiConverter {
         self.dicdataStoreState.importDynamicUserDictionary(dicdata, shortcuts: shortcuts)
     }
 
+    /// The entries of the bundled dictionary, and of the supplementary one at `supplement` when given (see
+    /// `ConvertRequestOptions.supplementaryDictionaryURL`, which a conversion sets the same way), whose reading is
+    /// exactly `ruby` (in katakana); not the user's dictionary, nor what was learned
+    public func bundledDictionaryEntries(reading ruby: String, supplementaryDictionaryURL supplement: URL? = nil) -> [DicdataElement] {
+        guard let first = ruby.first else {
+            return []
+        }
+        if let supplement, self.dicdataStoreState.supplementaryDictionaryURL != supplement {
+            self.dicdataStoreState.updateSupplementaryDictionaryURL(supplement)
+        }
+        let store = self.converter.dicdataStore
+        let charIDs = ruby.map(store.character2charId)
+        var entries: [DicdataElement] = []
+        for identifier in [String(first)] + (supplement != nil ? ["supplement"] : []) {
+            let indices = store.perfectMatchingSearch(query: identifier, charIDs: charIDs, state: self.dicdataStoreState)
+            entries += store.getDicdataFromLoudstxt3(identifier: identifier, indices: indices, state: self.dicdataStoreState).filter { $0.ruby == ruby }
+        }
+        return entries
+    }
+
     public func updateUserDictionaryURL(_ newURL: URL, forceReload: Bool = false) {
         self.dicdataStoreState.updateUserDictionaryURL(newURL, forceReload: forceReload)
     }
