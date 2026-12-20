@@ -1,5 +1,7 @@
-#if !canImport(Darwin)
-/// Outside of Apple's systems (Linux): whether the Zenzai models this process loads compute on the GPU that llama.cpp has
+// Linux only: Windows has no dlsym for the device functions it needs (ZenzContext.swift), and no GPU build of llama.cpp
+// to use; there the models load as they always have
+#if os(Linux)
+/// On Linux: whether the Zenzai models this process loads compute on the GPU that llama.cpp has
 /// registered, every layer there. Off by default, and the models load as before. Set before a model is loaded: one
 /// already loaded stays where it is (a model loaded with it on is kept apart from one loaded with it off, so that a
 /// process can compute the same model on both, to compare them)

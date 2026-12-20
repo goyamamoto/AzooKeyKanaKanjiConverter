@@ -34,9 +34,9 @@ private final class SharedZenzCache: @unchecked Sendable {
         }
     }
 
-    /// Outside of Apple's systems a model for the GPU has a key of its own (see `ZenzaiGraphics`)
+    /// On Linux a model for the GPU has a key of its own (see `ZenzaiGraphics`)
     private static func key(_ resourceURL: URL) -> NSString {
-        #if !canImport(Darwin)
+        #if os(Linux)
         ZenzaiGraphics.cacheKey(resourceURL.absoluteString) as NSString
         #else
         resourceURL.absoluteString as NSString

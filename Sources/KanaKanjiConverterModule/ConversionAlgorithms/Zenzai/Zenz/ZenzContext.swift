@@ -295,7 +295,7 @@ private final class SharedZenzModel {
             modelParams.devices = buffer.baseAddress
             return llama_model_load_from_file(path, modelParams)
         }
-        #elseif Zenzai && !canImport(Darwin)
+        #elseif Zenzai && os(Linux)
         let loadedModel = ZenzaiGraphics.everyLayer ? try Self.loadEveryLayerOnGraphics(path: path, params: modelParams) : llama_model_load_from_file(path, modelParams)
         #else
         let loadedModel = llama_model_load_from_file(path, modelParams)
@@ -323,7 +323,7 @@ private final class SharedZenzModel {
         llama_model_free(self.model)
     }
 
-    #if Zenzai && !canImport(Darwin)
+    #if Zenzai && os(Linux)
     /// The model with every layer on the GPU llama.cpp has registered, when its free memory takes the model with its context
     /// and buffers; else with the processor's backend alone, and `ZenzaiGraphics.failure` says why (see `ZenzaiGraphics`)
     private static func loadEveryLayerOnGraphics(path: String, params: llama_model_params) throws -> OpaquePointer? {
@@ -406,7 +406,7 @@ private final class SharedZenzModelCache: @unchecked Sendable {
 
     func model(path: String) throws -> SharedZenzModel {
         try self.lock.withLock {
-            #if !canImport(Darwin)
+            #if os(Linux)
             let key = ZenzaiGraphics.cacheKey(path) as NSString
             #else
             let key = path as NSString
@@ -424,7 +424,7 @@ private final class SharedZenzModelCache: @unchecked Sendable {
     private let lock = NSLock()
 }
 
-#if Zenzai && !canImport(Darwin)
+#if Zenzai && os(Linux)
 /// ggml's device functions, looked up in the process: the converter links llama.cpp alone, and they are ggml's
 private enum GGMLDevices {
     /// GGML_BACKEND_DEVICE_TYPE_CPU and _GPU of ggml-backend.h
