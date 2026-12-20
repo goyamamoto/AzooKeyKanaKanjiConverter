@@ -16,7 +16,7 @@ private final class SharedZenzCache: @unchecked Sendable {
 
     func zenz(resourceURL: URL) throws -> Zenz {
         try self.lock.withLock {
-            let key = resourceURL.absoluteString as NSString
+            let key = Self.key(resourceURL)
             if let cached = self.cache.object(forKey: key) {
                 return cached
             }
@@ -30,8 +30,17 @@ private final class SharedZenzCache: @unchecked Sendable {
     /// holds does not go through `zenz(resourceURL:)`
     func remember(_ zenz: Zenz) {
         self.lock.withLock {
-            self.cache.setObject(zenz, forKey: zenz.resourceURL.absoluteString as NSString)
+            self.cache.setObject(zenz, forKey: Self.key(zenz.resourceURL))
         }
+    }
+
+    /// Outside of Apple's systems a model for the GPU has a key of its own (see `ZenzaiGraphics`)
+    private static func key(_ resourceURL: URL) -> NSString {
+        #if !canImport(Darwin)
+        ZenzaiGraphics.cacheKey(resourceURL.absoluteString) as NSString
+        #else
+        resourceURL.absoluteString as NSString
+        #endif
     }
 
     private let cache = NSCache<NSString, Zenz>()

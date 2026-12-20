@@ -5,6 +5,9 @@ import llama
 #if canImport(Darwin)
 import Darwin
 #endif
+#if os(Linux)
+import Glibc
+#endif
 
 import Algorithms
 import Foundation
@@ -292,6 +295,8 @@ private final class SharedZenzModel {
             modelParams.devices = buffer.baseAddress
             return llama_model_load_from_file(path, modelParams)
         }
+        #elseif Zenzai && !canImport(Darwin)
+        let loadedModel = ZenzaiGraphics.everyLayer ? try Self.loadEveryLayerOnGraphics(path: path, params: modelParams) : llama_model_load_from_file(path, modelParams)
         #else
         let loadedModel = llama_model_load_from_file(path, modelParams)
         #endif
@@ -317,6 +322,43 @@ private final class SharedZenzModel {
     deinit {
         llama_model_free(self.model)
     }
+
+    #if Zenzai && !canImport(Darwin)
+    /// The model with every layer on the GPU llama.cpp has registered, when its free memory takes the model with its context
+    /// and buffers; else with the processor's backend alone, and `ZenzaiGraphics.failure` says why (see `ZenzaiGraphics`)
+    private static func loadEveryLayerOnGraphics(path: String, params: llama_model_params) throws -> OpaquePointer? {
+        var params = params
+        var chosen: OpaquePointer?
+        ZenzaiGraphics.failure = nil
+        if let gpu = GGMLDevices.byType(GGMLDevices.gpu) {
+            var free = 0, total = 0
+            GGMLDevices.memory(gpu, &free, &total)
+            let size = ((try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? nil) ?? 0
+            let need = size + size / 4 + 192 << 20
+            if free >= need {
+                chosen = gpu
+            } else {
+                ZenzaiGraphics.failure = "the GPU has \(free >> 20) MiB free, \(need >> 20) MiB needed"
+            }
+        } else {
+            ZenzaiGraphics.failure = "no GPU registered"
+        }
+        if chosen == nil {
+            guard let cpu = GGMLDevices.byType(GGMLDevices.cpu) else {
+                debug("Could not find CPU backend")
+                throw ZenzError.couldNotLoadModel(path: path)
+            }
+            chosen = cpu
+        }
+        params.n_gpu_layers = ZenzaiGraphics.failure == nil ? 999 : 0
+        params.split_mode = LLAMA_SPLIT_MODE_NONE
+        var devices: [OpaquePointer?] = [chosen, nil]
+        return devices.withUnsafeMutableBufferPointer { buffer in
+            params.devices = buffer.baseAddress
+            return llama_model_load_from_file(path, params)
+        }
+    }
+    #endif
 
     /// The value of a metadata key of the GGUF, nil when the GGUF has no such key
     private static func metadataValue(_ model: OpaquePointer, key: String) -> String? {
@@ -364,7 +406,11 @@ private final class SharedZenzModelCache: @unchecked Sendable {
 
     func model(path: String) throws -> SharedZenzModel {
         try self.lock.withLock {
+            #if !canImport(Darwin)
+            let key = ZenzaiGraphics.cacheKey(path) as NSString
+            #else
             let key = path as NSString
+            #endif
             if let cached = self.cache.object(forKey: key) {
                 return cached
             }
@@ -377,6 +423,32 @@ private final class SharedZenzModelCache: @unchecked Sendable {
     private let cache = NSCache<NSString, SharedZenzModel>()
     private let lock = NSLock()
 }
+
+#if Zenzai && !canImport(Darwin)
+/// ggml's device functions, looked up in the process: the converter links llama.cpp alone, and they are ggml's
+private enum GGMLDevices {
+    /// GGML_BACKEND_DEVICE_TYPE_CPU and _GPU of ggml-backend.h
+    static let cpu: Int32 = 0
+    static let gpu: Int32 = 1
+
+    private static let byTypeAddress = dlsym(nil, "ggml_backend_dev_by_type").map { Int(bitPattern: $0) }
+    private static let memoryAddress = dlsym(nil, "ggml_backend_dev_memory").map { Int(bitPattern: $0) }
+
+    static func byType(_ type: Int32) -> OpaquePointer? {
+        guard let address = Self.byTypeAddress, let symbol = UnsafeRawPointer(bitPattern: address) else {
+            return nil
+        }
+        return unsafeBitCast(symbol, to: (@convention(c) (Int32) -> OpaquePointer?).self)(type)
+    }
+
+    static func memory(_ device: OpaquePointer, _ free: UnsafeMutablePointer<Int>, _ total: UnsafeMutablePointer<Int>) {
+        guard let address = Self.memoryAddress, let symbol = UnsafeRawPointer(bitPattern: address) else {
+            return
+        }
+        unsafeBitCast(symbol, to: (@convention(c) (OpaquePointer, UnsafeMutablePointer<Int>, UnsafeMutablePointer<Int>) -> Void).self)(device, free, total)
+    }
+}
+#endif
 
 final class ZenzContext {
     private let sharedModel: SharedZenzModel
