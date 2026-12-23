@@ -101,6 +101,72 @@ final class ZenzEvaluationCache: @unchecked Sendable {
     private let lock = NSLock()
 }
 
+/// What the words the user taught may cost against the model's own choice. Each learned word of a candidate has one budget,
+/// however many tokens it is cut into: the candidate's probability gets it once, and token by token the word is kept while
+/// the gaps between the model's choices and its tokens, summed, are within it. A word the model agrees with spends nothing
+struct LearnedWordBudgets: Equatable {
+    /// How much one choice of the user weighs: a learned word's budget is this times the log of its priority, so a word is
+    /// kept while the model finds its own choice at most priority^scale times as probable (36 times for a reading of four)
+    static let scale: Float = 2
+
+    /// - Parameters:
+    ///   - data: the candidate's words in order
+    ///   - tokenByteCounts: the length of each token of the candidate
+    ///   - textByteCount: the length of the text. The words are placed from its end: they may begin before it, when a fixed
+    ///     prefix took the start of the first one, which then keeps its whole budget for the rest of it
+    /// - Returns: nil without a learned word
+    init?(data: [DicdataElement], tokenByteCounts: [Int], textByteCount: Int) {
+        guard data.contains(where: { $0.metadata.contains(.isLearned) }) else {
+            return nil
+        }
+        self.left = data.map { $0.metadata.contains(.isLearned) ? Self.scale * logf(Self.learningPriority(data: $0)) : 0 }
+        self.total = self.left.reduce(0, +)
+        var end = textByteCount - data.reduce(0) { $0 + $1.word.utf8.count }
+        let wordEnds = data.map { element in
+            end += element.word.utf8.count
+            return end
+        }
+        var start = 0
+        var word = 0
+        self.wordOfToken = tokenByteCounts.map { byteCount in
+            defer { start += byteCount }
+            while word < data.count, wordEnds[word] <= start {
+                word += 1
+            }
+            return word < data.count && data[word].metadata.contains(.isLearned) ? word : nil
+        }
+    }
+
+    /// The budgets of all the learned words, for the candidate's probability
+    let total: Float
+    /// The learned word each token begins in
+    let wordOfToken: [Int?]
+    /// What is left of each word's budget: below zero once its gaps came to more
+    private(set) var left: [Float]
+
+    /// Takes `gap`, by which the model prefers another token, off the budget of the token's word. Whether the word is still
+    /// within its budget: false for a token of a word that is not learned
+    mutating func spend(_ gap: Float, atToken index: Int) -> Bool {
+        guard index < self.wordOfToken.count, let word = self.wordOfToken[index] else {
+            return false
+        }
+        self.left[word] -= gap
+        return self.left[word] >= 0
+    }
+
+    private static func learningPriority(data: DicdataElement) -> Float {
+        // 文字数の長い候補ほど優先的に適用されるようにする
+        // 積極的な複合語化の効果を期待
+        if 1 <= data.ruby.count && data.ruby.count <= 4 {
+            Float(data.ruby.count + 2)
+        } else if 5 <= data.ruby.count && data.ruby.count <= 15 {
+            Float(data.ruby.count * 2)
+        } else {
+            30
+        }
+    }
+}
+
 struct ZenzCandidateEvaluator {
     static func evaluate(
         context: ZenzContext,
@@ -256,28 +322,14 @@ struct ZenzCandidateEvaluator {
         }
         let firstCheckedIndex = promptTokens.count + max(addressedTokens.count, acceptedTokenCount)
         let n_vocab = Int(context.vocabSize)
-        let learnedTokenPriorities: [Float]?
-        if candidate.data.contains(where: { $0.metadata.contains(.isLearned) }) {
-            let candidateLearnedTokens = candidate.data.flatMap {
-                Array(
-                    repeating: $0.metadata.contains(.isLearned) ? logf(self.learningPriority(data: $0)) : 0,
-                    count: context.encode($0.word, addBOS: false).count
-                )
-            }
-            if candidateLearnedTokens.count >= candidateTokens.count {
-                learnedTokenPriorities = Array(candidateLearnedTokens.prefix(candidateTokens.count))
-            } else {
-                learnedTokenPriorities = candidateLearnedTokens + Array(
-                    repeating: 0,
-                    count: candidateTokens.count - candidateLearnedTokens.count
-                )
-            }
-        } else {
-            learnedTokenPriorities = nil
-        }
+        var learnedWordBudgets = LearnedWordBudgets(
+            data: candidate.data,
+            tokenByteCounts: candidateTokens.map { context.tokenToPiece(token: $0).count },
+            textByteCount: candidate.text.utf8.count
+        )
 
         var score: Float = 0
-        var textLogProbability: Float = 0
+        var textLogProbability: Float = learnedWordBudgets?.total ?? 0
         var endLogProbability: Float = 0
         var trailing: [UInt8]?
         /// The constraint from the first disagreement, when the model wants another token
@@ -418,10 +470,12 @@ struct ZenzCandidateEvaluator {
             }
             let tokenID = tokens[i]
             let candidateTokenIndex = i - promptTokens.count
-            let learnedPriority = learnedTokenPriorities.map {
-                candidateTokenIndex < $0.count ? $0[candidateTokenIndex] : 0
-            } ?? 0
-            textLogProbability += logits[startIndex + Int(tokenID)] + learnedPriority - normalizer
+            textLogProbability += logits[startIndex + Int(tokenID)] - normalizer
+            // The gaps in a prefix that is not checked count too: a word settled key by key while typing, or accepted as it
+            // is, has no more to spend on the rest of it than when it is checked from its start
+            // softmaxの正規化項は両辺で相殺されるため、logitのまま比較できる。
+            let prefersLearnedToken = maxItem.token != tokenID
+                && learnedWordBudgets?.spend(maxItem.logit - logits[startIndex + Int(tokenID)], atToken: candidateTokenIndex) == true
             guard i >= firstCheckedIndex, fixConstraint == nil, wholeResult == nil else {
                 // The addressed prefix, or the tokens after the first disagreement: only their probability is wanted
                 continue
@@ -433,10 +487,7 @@ struct ZenzCandidateEvaluator {
                     let string = String(data: Data(bytes(tokens[..<i])), encoding: .utf8) ?? ""
                     wholeResult = String(string.dropFirst(normalizedPrompt.count))
                 } else {
-                    // softmaxの正規化項は両辺で相殺されるため、logitのまま比較できる。
-                    let preferLearnedToken = learnedPriority > 0
-                        && logits[startIndex + Int(tokenID)] + learnedPriority > maxItem.logit
-                    if !preferLearnedToken {
+                    if !prefersLearnedToken {
                         let constraint = bytes(tokens[..<i]) + context.tokenToPiece(token: maxItem.token).map { UInt8(bitPattern: $0) }
                         fixConstraint = Array(constraint.dropFirst(normalizedPrompt.utf8.count))
                     }
@@ -537,18 +588,6 @@ struct ZenzCandidateEvaluator {
             return .fixRequired(prefixConstraint: fixed + prefixConstraint, likelihood: likelihood)
         case .wholeResult(let wholeResult):
             return .wholeResult(String(decoding: fixed, as: UTF8.self) + wholeResult)
-        }
-    }
-
-    private static func learningPriority(data: DicdataElement) -> Float {
-        // 文字数の長い候補ほど優先的に適用されるようにする
-        // 積極的な複合語化の効果を期待
-        if 1 <= data.ruby.count && data.ruby.count <= 4 {
-            Float(data.ruby.count + 2)
-        } else if 5 <= data.ruby.count && data.ruby.count <= 15 {
-            Float(data.ruby.count * 2)
-        } else {
-            30
         }
     }
 }
